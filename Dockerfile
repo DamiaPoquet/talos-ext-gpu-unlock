@@ -23,7 +23,9 @@ ARG GPU_UNLOCK_REPO=https://github.com/Zagitta/gpu-unlock.git
 ARG GPU_UNLOCK_REF=7eb51bccae0a0b7e599e084d971170e9a1e82d0c
 ARG EXTENSION_AUTHOR="Community (built from Zagitta/gpu-unlock)"
 
-ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
+ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates \
+    CURL_CA_BUNDLE=/etc/ssl/certs/ca-certificates \
+    GIT_SSL_CAINFO=/etc/ssl/certs/ca-certificates \
     TMPDIR=/tmp \
     LLVM=1 \
     ARCH=x86
