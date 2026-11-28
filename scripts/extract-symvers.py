@@ -148,10 +148,7 @@ def main() -> None:
             ns = read_cstr(entry_vaddr + 8 + ns_off) if ns_off != 0 else ""
             (crc,) = struct.unpack_from("<I", vmlinux, v2f(kc_start + i * 4))
             symvers[name] = (crc, export_type, ns)
-            if ns:
-                lines.append(f"0x{crc:08x}\t{name}\tvmlinux\t{export_type}\t{ns}\n")
-            else:
-                lines.append(f"0x{crc:08x}\t{name}\tvmlinux\t{export_type}\n")
+            lines.append(f"0x{crc:08x}\t{name}\tvmlinux\t{export_type}\t{ns}\n")
 
     if "module_layout" not in symvers:
         raise RuntimeError("Extracted symvers is missing module_layout")
