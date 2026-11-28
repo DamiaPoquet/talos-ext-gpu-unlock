@@ -1,0 +1,10 @@
+version: v1alpha1
+metadata:
+  name: gpu-unlock
+  version: "${EXTENSION_VERSION}"
+  author: "${EXTENSION_AUTHOR}"
+  description: |
+    Pre-driver Linux kernel module and firmware assets from Zagitta/gpu-unlock to unlock full FP16/BF16/TF32 tensor core rates on supported NVIDIA GeForce RTX GPUs, built for Talos Linux ${TALOS_VERSION} (${KERNELRELEASE}).
+  compatibility:
+    talos:
+      version: ">= ${TALOS_MIN_VERSION}"

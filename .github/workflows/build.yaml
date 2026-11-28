@@ -1,0 +1,147 @@
+name: Build Talos gpu-unlock extension
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      talos_version:
+        description: "Talos Linux release tag (e.g. v1.13.8)"
+        required: true
+        default: "v1.13.8"
+      gpu_unlock_ref:
+        description: "Zagitta/gpu-unlock git commit SHA or tag"
+        required: true
+        default: "7eb51bccae0a0b7e599e084d971170e9a1e82d0c"
+      push:
+        description: "Push the built extension image to GHCR"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  DEFAULT_TALOS_VERSION: "v1.13.8"
+  DEFAULT_GPU_UNLOCK_REF: "7eb51bccae0a0b7e599e084d971170e9a1e82d0c"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve Talos kernel metadata
+        id: meta
+        run: |
+          TALOS_VERSION="${{ inputs.talos_version || env.DEFAULT_TALOS_VERSION }}"
+          GPU_UNLOCK_REF="${{ inputs.gpu_unlock_ref || env.DEFAULT_GPU_UNLOCK_REF }}"
+          python3 scripts/resolve-talos-metadata.py --talos-version "${TALOS_VERSION}" | tee -a "$GITHUB_OUTPUT"
+          echo "GPU_UNLOCK_REF=${GPU_UNLOCK_REF}" >> "$GITHUB_OUTPUT"
+          GPU_UNLOCK_VERSION="$(curl -fsSL "https://raw.githubusercontent.com/Zagitta/gpu-unlock/${GPU_UNLOCK_REF}/VERSION" | tr -d '[:space:]')"
+          echo "GPU_UNLOCK_VERSION=${GPU_UNLOCK_VERSION}" >> "$GITHUB_OUTPUT"
+          REPO_OWNER_LOWER="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
+          echo "IMAGE_NAME=ghcr.io/${REPO_OWNER_LOWER}/talos-ext-gpu-unlock" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+        with:
+          driver-opts: network=host
+          buildkitd-config-inline: |
+            [registry."127.0.0.1:5000"]
+              http = true
+              insecure = true
+
+      - name: Start local registry for Talos imager smoke test
+        run: |
+          docker run -d --name local-registry -p 127.0.0.1:5000:5000 registry:2
+
+      - name: Build extension image and push to local registry
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          build-args: |
+            TALOS_VERSION=${{ steps.meta.outputs.TALOS_VERSION }}
+            TALOS_MIN_VERSION=${{ steps.meta.outputs.TALOS_MIN_VERSION }}
+            PKGS_TAG=${{ steps.meta.outputs.PKGS_TAG }}
+            PKGS_GIT_REF=${{ steps.meta.outputs.PKGS_GIT_REF }}
+            TOOLS_TAG=${{ steps.meta.outputs.TOOLS_TAG }}
+            LINUX_VERSION=${{ steps.meta.outputs.LINUX_VERSION }}
+            LINUX_MAJOR=${{ steps.meta.outputs.LINUX_MAJOR }}
+            LINUX_SHA256=${{ steps.meta.outputs.LINUX_SHA256 }}
+            GPU_UNLOCK_REF=${{ steps.meta.outputs.GPU_UNLOCK_REF }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=min
+          outputs: type=registry,name=127.0.0.1:5000/gpu-unlock:test,registry.insecure=true
+
+      - name: Smoke test with Talos imager (depmod + initramfs assembly)
+        run: |
+          mkdir -p _out
+          docker run --rm --network host \
+            -v "$PWD/_out:/out" \
+            "ghcr.io/siderolabs/imager:${{ steps.meta.outputs.TALOS_VERSION }}" installer \
+            --arch amd64 \
+            --extra-kernel-arg=-module.sig_enforce \
+            --system-extension-image 127.0.0.1:5000/gpu-unlock:test
+          ls -lh _out/
+          test -s _out/installer-amd64.tar
+
+      - name: Log in to GHCR
+        if: |
+          (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) ||
+          (github.event_name == 'workflow_dispatch' && inputs.push)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push extension image to GHCR
+        id: push
+        if: |
+          (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) ||
+          (github.event_name == 'workflow_dispatch' && inputs.push)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.IMAGE_NAME }}:${{ steps.meta.outputs.GPU_UNLOCK_VERSION }}-talos-${{ steps.meta.outputs.TALOS_VERSION }}
+            ${{ steps.meta.outputs.IMAGE_NAME }}:talos-${{ steps.meta.outputs.TALOS_VERSION }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.description=Talos Linux system extension for Zagitta/gpu-unlock (${{ steps.meta.outputs.TALOS_VERSION }})
+            org.opencontainers.image.licenses=GPL-2.0-only
+          build-args: |
+            TALOS_VERSION=${{ steps.meta.outputs.TALOS_VERSION }}
+            TALOS_MIN_VERSION=${{ steps.meta.outputs.TALOS_MIN_VERSION }}
+            PKGS_TAG=${{ steps.meta.outputs.PKGS_TAG }}
+            PKGS_GIT_REF=${{ steps.meta.outputs.PKGS_GIT_REF }}
+            TOOLS_TAG=${{ steps.meta.outputs.TOOLS_TAG }}
+            LINUX_VERSION=${{ steps.meta.outputs.LINUX_VERSION }}
+            LINUX_MAJOR=${{ steps.meta.outputs.LINUX_MAJOR }}
+            LINUX_SHA256=${{ steps.meta.outputs.LINUX_SHA256 }}
+            GPU_UNLOCK_REF=${{ steps.meta.outputs.GPU_UNLOCK_REF }}
+          cache-from: type=gha
+
+      - name: Write job summary
+        run: |
+          {
+            echo "### Talos \`gpu-unlock\` system extension"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Talos version | \`${{ steps.meta.outputs.TALOS_VERSION }}\` |"
+            echo "| Talos kernel | \`${{ steps.meta.outputs.LINUX_VERSION }}-talos\` (\`${{ steps.meta.outputs.PKGS_TAG }}\`) |"
+            echo "| \`Zagitta/gpu-unlock\` | \`${{ steps.meta.outputs.GPU_UNLOCK_VERSION }}\` (\`${{ steps.meta.outputs.GPU_UNLOCK_REF }}\`) |"
+            if [ -n "${{ steps.push.outputs.digest }}" ]; then
+              echo "| Image | \`${{ steps.meta.outputs.IMAGE_NAME }}:talos-${{ steps.meta.outputs.TALOS_VERSION }}\` |"
+              echo "| Digest | \`${{ steps.push.outputs.digest }}\` |"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
